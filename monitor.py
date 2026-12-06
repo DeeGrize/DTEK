@@ -17,7 +17,6 @@ import time
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from zoneinfo import ZoneInfo
 
 URL = "https://www.dtek-oem.com.ua/ua/shutdowns"
 MIRROR_URL = "https://raw.githubusercontent.com/mrkaktuz/outages-data/data/dtek-oem.json"
@@ -26,7 +25,27 @@ TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 FAIL_ALERT_AFTER = 3  # сколько неудачных проверок подряд до сообщения об ошибке
-KYIV = ZoneInfo("Europe/Kyiv")
+
+
+def _kyiv_tz():
+    """Киевское время. zoneinfo есть только в Python 3.9+; на старых системах
+    берём часовой пояс системы через TZ (в старых tzdata он называется Europe/Kiev)."""
+    try:
+        from zoneinfo import ZoneInfo
+        for name in ("Europe/Kyiv", "Europe/Kiev"):
+            try:
+                return ZoneInfo(name)
+            except Exception:  # noqa: BLE001
+                pass
+    except ImportError:
+        pass
+    name = "Europe/Kyiv" if os.path.exists("/usr/share/zoneinfo/Europe/Kyiv") else "Europe/Kiev"
+    os.environ["TZ"] = name
+    time.tzset()
+    return None  # None = локальное время процесса, то есть теперь киевское
+
+
+KYIV = _kyiv_tz()
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0 Safari/537.36")
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]

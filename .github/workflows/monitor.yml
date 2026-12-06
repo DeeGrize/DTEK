@@ -1,8 +1,10 @@
 name: DTEK monitor
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"   # каждые 5 минут (GitHub может запускать с задержкой)
+  # Бот переехал на сервер Lightsail (cron каждые 5 минут): сайт ДТЭК блокирует серверы GitHub.
+  # Чтобы вернуть проверку сюда, раскомментируйте расписание и отключите cron на сервере.
+  # schedule:
+  #   - cron: "*/5 * * * *"
   workflow_dispatch:         # кнопка «Run workflow» для ручного запуска
 
 permissions:
