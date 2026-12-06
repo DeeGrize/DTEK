@@ -12,7 +12,6 @@
                   и следит за статусом отключения по дому.
   QUEUES          очереди через запятую, например "3.2,4.1", если адрес не задан; пусто = все 12
                   (старое имя GROUPS тоже работает, но в bash оно зарезервировано)
-  REMIND_BEFORE   за сколько минут до отключения/включения по графику напоминать (по умолчанию 30, 0 = выкл.)
   DRY_RUN=1       печатать сообщения в консоль вместо отправки
 """
 import difflib
@@ -38,9 +37,6 @@ AJAX_URL = "https://www.dtek-oem.com.ua/ua/ajax"
 ADDRESS = tuple(os.environ.get(k, "").strip() for k in ("ADDRESS_CITY", "ADDRESS_STREET", "ADDRESS_HOUSE"))
 HAS_ADDRESS = bool(ADDRESS[0] and ADDRESS[2])
 EMERGENCY = "Екстренні відключення"
-# За сколько минут до отключения/включения по графику присылать напоминание (0 = не присылать).
-REMIND_BEFORE = int(os.environ.get("REMIND_BEFORE") or 30)
-REMIND_MAX_QUEUES = 3  # напоминания только если отслеживается немного очередей, а не все 12
 
 
 def _kyiv_tz():
@@ -390,73 +386,6 @@ def save_state(state):
         f.write("\n")
 
 
-# ---------- напоминания по графику ----------
-
-def outage_windows(snap, groups):
-    """Интервалы отключений по почасовому графику (fact) как [начало, конец, вид] в секундах epoch.
-    Соседние дни склеиваются, так что отключение через полночь — один интервал."""
-    slots = {}
-    for ts, day in snap.get("days", {}).items():
-        for g in groups:
-            halves = []
-            for v in day.get(g) or []:
-                halves.extend(HALVES.get(v, (None, None)))
-            for i, kind in enumerate(halves):
-                if kind:
-                    t = int(ts) + i * 1800
-                    if slots.get(t) != "off":  # "точно нет света" важнее, чем "возможно"
-                        slots[t] = kind
-    windows = []
-    for t in sorted(slots):
-        if windows and windows[-1][1] == t and windows[-1][2] == slots[t]:
-            windows[-1][1] = t + 1800
-        else:
-            windows.append([t, t + 1800, slots[t]])
-    return windows
-
-
-def clock(t, now):
-    d = datetime.fromtimestamp(t, KYIV)
-    same_day = d.date() == datetime.fromtimestamp(now, KYIV).date()
-    return f"{d:%H:%M}" if same_day else f"{d:%H:%M} ({d:%d.%m})"
-
-
-def reminders(state, snap, now):
-    """Напоминания за REMIND_BEFORE минут до начала и конца отключений по графику.
-    Каждое событие напоминается один раз; если график сдвинулся, новое время — новое событие."""
-    groups = selected_groups(snap)
-    if REMIND_BEFORE <= 0 or not snap.get("days") or not groups or len(groups) > REMIND_MAX_QUEUES:
-        return []
-    known_until = max(int(ts) for ts in snap["days"]) + 48 * 1800  # дальше графика ещё нет
-    lead = REMIND_BEFORE * 60
-    sent = set(state.get("reminded", []))
-    queues = ", ".join(g.replace("GPV", "") for g in groups)
-    addr = snap.get("address") or {}
-    emergency = EMERGENCY in (addr.get("sub_type") or "")
-    msgs = []
-    for start, end, kind in outage_windows(snap, groups):
-        events = [("start", start)]
-        if kind == "off" and end < known_until:  # конец в полночь без графика на завтра не знаем
-            events.append(("end", end))
-        for event, t in events:
-            key = f"{event}:{kind}:{t}"
-            if key in sent or not (t - lead <= now < t):
-                continue
-            sent.add(key)
-            mins = max(1, round((t - now) / 60))
-            if event == "start" and kind == "off":
-                until = f" до {clock(end, now)}" if end < known_until else ""
-                msgs.append(f"⏰ Через {mins} мин, в {clock(t, now)}, по графику отключат свет{until} (очередь {queues})")
-            elif event == "start":
-                msgs.append(f"⏰ Через {mins} мин, в {clock(t, now)}, возможно отключение до {clock(end, now)} (очередь {queues})")
-            else:
-                msgs.append(f"💡 Через {mins} мин, в {clock(t, now)}, по графику должны включить свет (очередь {queues})")
-    if msgs and emergency:
-        msgs.append("⚠️ Сейчас действуют экстренные отключения: графики могут не соблюдаться.")
-    state["reminded"] = sorted(k for k in sent if int(k.rsplit(":", 1)[1]) > now - 86400)
-    return msgs
-
-
 def main():
     if not DRY_RUN and not (TOKEN and CHAT_ID):
         sys.exit("Нужны переменные TELEGRAM_TOKEN и CHAT_ID")
@@ -469,15 +398,12 @@ def main():
     except Exception as e:  # noqa: BLE001
         fails = state.get("fails", 0)
         print(f"Ошибка проверки: {e}", file=sys.stderr)
-        msgs = reminders(state, old, time.time()) if old else []  # напоминаем по последнему известному графику
         if fails < FAIL_ALERT_AFTER:
             state["fails"] = fails + 1
             if state["fails"] == FAIL_ALERT_AFTER:
-                msgs.append(f"❗️ Не удаётся получить график с сайта ДТЭК уже {FAIL_ALERT_AFTER} проверки подряд.\n"
-                            f"Ошибка: {e}\nСообщу, когда заработает.")
-        if msgs:
-            send("\n\n".join(msgs))
-        save_state(state)
+                send(f"❗️ Не удаётся получить график с сайта ДТЭК уже {FAIL_ALERT_AFTER} проверки подряд.\n"
+                     f"Ошибка: {e}\nСообщу, когда заработает.")
+            save_state(state)
         return
 
     messages = []
@@ -508,11 +434,6 @@ def main():
         if addr_ok and new["address"].get("updated"):
             updated += f", по адресу {new['address']['updated']}"
         send("\n\n".join(messages) + f"\n\n{updated}\n{URL}")
-
-    # Напоминания идут отдельным коротким сообщением, уже по свежему графику.
-    remind = reminders(state, new, time.time())
-    if remind:
-        send("\n\n".join(remind))
 
     state["snapshot"] = new
     # Раз в месяц state.json меняется даже без изменений графика:
