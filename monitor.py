@@ -10,7 +10,8 @@
   ADDRESS_STREET  улица ("просп. Князя Володимира Великого"),
   ADDRESS_HOUSE   номер дома ("148"). С адресом бот сам узнаёт очередь
                   и следит за статусом отключения по дому.
-  GROUPS          очереди через запятую, например "3.2,4.1", если адрес не задан; пусто = все 12
+  QUEUES          очереди через запятую, например "3.2,4.1", если адрес не задан; пусто = все 12
+                  (старое имя GROUPS тоже работает, но в bash оно зарезервировано)
   DRY_RUN=1       печатать сообщения в консоль вместо отправки
 """
 import difflib
@@ -244,7 +245,7 @@ def selected_groups(snap):
     addr = snap.get("address")
     if addr and addr.get("queues"):
         return [g for g in all_groups if g in addr["queues"]]
-    raw = os.environ.get("GROUPS", "").strip()
+    raw = (os.environ.get("QUEUES") or os.environ.get("GROUPS") or "").strip()
     if not raw:
         return all_groups
     wanted = {"GPV" + x.strip().upper().replace("GPV", "") for x in raw.split(",") if x.strip()}
