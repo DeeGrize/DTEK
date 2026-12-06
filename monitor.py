@@ -20,6 +20,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 URL = "https://www.dtek-oem.com.ua/ua/shutdowns"
+MIRROR_URL = "https://raw.githubusercontent.com/mrkaktuz/outages-data/data/dtek-oem.json"
 STATE_FILE = os.environ.get("STATE_FILE", os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json"))
 TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
@@ -47,24 +48,45 @@ HALVES = {
 
 # ---------- загрузка и разбор страницы ----------
 
-def fetch_page():
+def fetch_site():
+    """Сайт ДТЭК напрямую. С серверов GitHub обычно отвечает 403 (защита Imperva)."""
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     headers = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml",
                "Accept-Language": "uk-UA,uk;q=0.9,ru;q=0.8"}
+    req = urllib.request.Request(URL, headers=headers)
+    with opener.open(req, timeout=20) as r:
+        html = r.read().decode("utf-8", "replace")
+    if "DisconSchedule.fact" not in html:
+        raise RuntimeError("на странице нет данных графика (сработала защита сайта)")
+    return extract(html, "fact"), extract(html, "preset")
+
+
+def fetch_mirror():
+    """Зеркало github.com/mrkaktuz/outages-data: открывает сайт браузером каждые ~5 мин
+    и публикует исходные fact/preset без изменений."""
     last = None
     for attempt in range(3):
         try:
-            req = urllib.request.Request(URL, headers=headers)
-            with opener.open(req, timeout=40) as r:
-                html = r.read().decode("utf-8", "replace")
-            if "DisconSchedule.fact" in html:
-                return html
-            last = RuntimeError("на странице нет данных графика (возможно, сработала защита сайта)")
+            req = urllib.request.Request(MIRROR_URL, headers={"User-Agent": "dtek-monitor"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                doc = json.load(r)
+            status = doc.get("status", {})
+            if not status.get("ok"):
+                raise RuntimeError(f"зеркало не смогло получить данные с сайта ({status.get('code')})")
+            return doc["raw"]["fact"], doc["raw"]["preset"]
         except Exception as e:  # noqa: BLE001
             last = e
         time.sleep(5 * (attempt + 1))
     raise last
+
+
+def fetch():
+    try:
+        return fetch_site()
+    except Exception as e:  # noqa: BLE001
+        print(f"Сайт напрямую недоступен ({e}), беру данные из зеркала", file=sys.stderr)
+    return fetch_mirror()
 
 
 def extract(html, name):
@@ -77,9 +99,7 @@ def extract(html, name):
     return obj
 
 
-def parse(html):
-    fact = extract(html, "fact")
-    preset = extract(html, "preset")
+def parse(fact, preset):
     hours = [str(h) for h in range(1, 25)]
     days = {ts: {g: [slots.get(h, "yes") for h in hours] for g, slots in groups.items()}
             for ts, groups in fact.get("data", {}).items()}
@@ -225,7 +245,7 @@ def main():
     old = state.get("snapshot", {})
 
     try:
-        new = parse(fetch_page())
+        new = parse(*fetch())
     except Exception as e:  # noqa: BLE001
         fails = state.get("fails", 0)
         print(f"Ошибка проверки: {e}", file=sys.stderr)
