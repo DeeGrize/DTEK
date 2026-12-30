@@ -10,3 +10,4 @@ monitor.log.tmp
 browser/node_modules/
 browser/chrome/
 browser/package-lock.json
+__pycache__/
