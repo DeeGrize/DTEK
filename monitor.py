@@ -83,7 +83,8 @@ class AddressError(Exception):
 
 
 def open_site():
-    """Сайт ДТЭК. Защита Imperva пускает не всех: с серверов отвечает 403 или заглушкой."""
+    """Сайт ДТЭК. Защита Imperva не пускает адреса AWS (отвечает 403 или заглушкой),
+    поэтому на сервере запросы к сайту идут через Proton VPN: см. proton.conf.example."""
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     headers = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml",

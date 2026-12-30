@@ -1,0 +1,46 @@
+# Тоннель Proton VPN (украинский сервер) только для сайта ДТЭК.
+# Защита сайта (Imperva) не пускает IP-адреса AWS, а украинский адрес Proton пускает.
+#
+# Установка на сервере:
+#   1. account.protonvpn.com → Downloads → WireGuard configuration: Linux, NetShield выключен,
+#      страна Ukraine. Из скачанного файла взять PrivateKey, PublicKey и Endpoint.
+#   2. Подставить их сюда и сохранить как /etc/wireguard/proton.conf (chmod 600, владелец root).
+#   3. sudo systemctl enable --now wg-quick@proton
+#
+# Table = off: основной маршрут сервера не меняется. Через тоннель идут только запросы
+# самого сервера (iif lo) к сетям Imperva; клиенты wg0 и остальной трафик идут как раньше.
+# DNS из файла Proton не нужен: адрес сайта резолвится обычным DNS сервера.
+[Interface]
+PrivateKey = <PrivateKey из файла Proton>
+Address = 10.2.0.2/32
+Table = off
+MTU = 1420
+PostUp = ip route add default dev %i table 51820
+PostUp = ip rule add to 45.60.0.0/16 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 45.223.0.0/16 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 45.64.64.0/22 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 107.154.0.0/16 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 131.125.128.0/17 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 149.126.72.0/21 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 185.11.124.0/22 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 192.230.64.0/18 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 198.143.32.0/19 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 199.83.128.0/21 iif lo lookup 51820 priority 1000
+PostUp = ip rule add to 103.28.248.0/22 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 45.60.0.0/16 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 45.223.0.0/16 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 45.64.64.0/22 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 107.154.0.0/16 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 131.125.128.0/17 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 149.126.72.0/21 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 185.11.124.0/22 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 192.230.64.0/18 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 198.143.32.0/19 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 199.83.128.0/21 iif lo lookup 51820 priority 1000
+PreDown = ip rule del to 103.28.248.0/22 iif lo lookup 51820 priority 1000
+
+[Peer]
+PublicKey = <PublicKey из файла Proton>
+AllowedIPs = 0.0.0.0/0
+Endpoint = <Endpoint из файла Proton>
+PersistentKeepalive = 25
