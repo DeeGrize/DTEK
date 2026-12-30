@@ -23,20 +23,25 @@ async function main() {
   const browser = await puppeteer.launch({
     executablePath: chromePath(),
     headless: "shell",
-    args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--no-zygote",
+    args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
            "--disable-extensions", "--mute-audio"],
   });
   const timer = setTimeout(() => { console.error("таймаут браузера"); process.exit(2); }, TIMEOUT * 2);
   try {
     const page = await browser.newPage();
     await page.setRequestInterception(true);
-    page.on("request", (r) => (["image", "font", "media"].includes(r.resourceType()) ? r.abort() : r.continue()));
-    await page.goto(URL, { waitUntil: "domcontentloaded", timeout: TIMEOUT });
-    // Проверка защиты перезагружает страницу; ждём, пока появятся данные графика.
-    await page.waitForFunction(
-      () => document.documentElement.outerHTML.includes("DisconSchedule.fact"),
-      { timeout: TIMEOUT, polling: 1000 });
-    const html = await page.content();
+    page.on("request", (r) => (["image", "media"].includes(r.resourceType()) ? r.abort() : r.continue()));
+    // Проверка защиты сама перезагружает страницу, и goto может оборваться посреди
+    // перехода: это нормально, дальше просто ждём, пока появятся данные графика.
+    await page.goto(URL, { waitUntil: "domcontentloaded", timeout: TIMEOUT }).catch(() => {});
+    const deadline = Date.now() + TIMEOUT;
+    let html = "";
+    while (Date.now() < deadline) {
+      html = await page.content().catch(() => "");
+      if (html.includes("DisconSchedule.fact")) break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!html.includes("DisconSchedule.fact")) throw new Error("защита сайта не пропустила браузер");
     let home = null;
     if (city) {
       home = await page.evaluate(async (city, street) => {
