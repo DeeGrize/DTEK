@@ -19,6 +19,7 @@ import http.cookiejar
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -33,6 +34,7 @@ DRY_RUN = os.environ.get("DRY_RUN") == "1"
 FAIL_ALERT_AFTER = 3  # сколько неудачных проверок подряд до сообщения об ошибке
 ADDR_FAIL_ALERT_AFTER = 6  # то же для проверки адреса (~30 минут)
 AJAX_URL = "https://www.dtek-oem.com.ua/ua/ajax"
+BROWSER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser")
 ADDRESS = tuple(os.environ.get(k, "").strip() for k in ("ADDRESS_CITY", "ADDRESS_STREET", "ADDRESS_HOUSE"))
 HAS_ADDRESS = bool(ADDRESS[0] and ADDRESS[2])
 EMERGENCY = "Екстренні відключення"
@@ -83,8 +85,9 @@ class AddressError(Exception):
 
 
 def open_site():
-    """Сайт ДТЭК. Защита Imperva не пускает адреса AWS (отвечает 403 или заглушкой),
-    поэтому на сервере запросы к сайту идут через Proton VPN: см. proton.conf.example."""
+    """Сайт ДТЭК обычным запросом. Защита Imperva не пускает адреса AWS (403 или заглушка),
+    поэтому на сервере запросы к сайту идут через Proton VPN: см. proton.conf.example.
+    Иногда защита требует выполнить JavaScript; тогда fetch() открывает страницу браузером."""
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
     headers = {"User-Agent": UA, "Accept": "text/html,application/xhtml+xml",
@@ -102,28 +105,21 @@ def suggest(value, options):
     return f" Похожие варианты: {', '.join(close)}." if close else ""
 
 
-def lookup_address(opener, html):
-    """Тот же запрос, что делает страница при вводе адреса (жёлтый блок «За вашою адресою…»)."""
-    city, street, house = ADDRESS
+def check_address(html):
+    """Проверяет, что населённый пункт и улица из настроек есть в списке сайта."""
+    city, street, _ = ADDRESS
     streets = extract(html, "streets")
     if city not in streets:
         raise AddressError(f"населённый пункт «{city}» не найден.{suggest(city, list(streets))}")
     city_streets = streets[city]
     if city_streets != [""] and street not in city_streets:
         raise AddressError(f"улица «{street}» в «{city}» не найдена.{suggest(street, city_streets)}")
-    m = re.search(r'name="csrf-token" content="([^"]+)"', html)
-    if not m:
-        raise RuntimeError("на странице нет CSRF-токена")
-    form = {"method": "getHomeNum",
-            "data[0][name]": "city", "data[0][value]": city,
-            "data[1][name]": "street", "data[1][value]": street,
-            "data[2][name]": "updateFact", "data[2][value]": extract(html, "fact").get("update", "")}
-    req = urllib.request.Request(AJAX_URL, data=urllib.parse.urlencode(form).encode(), headers={
-        "User-Agent": UA, "X-CSRF-Token": m.group(1), "X-Requested-With": "XMLHttpRequest",
-        "Referer": URL, "Accept": "application/json, text/javascript, */*; q=0.01"})
-    with opener.open(req, timeout=20) as r:
-        answer = json.load(r)
-    if not answer.get("result"):
+
+
+def parse_home(answer):
+    """Разбирает ответ сайта «дома по улице» и достаёт статус нашего дома."""
+    _, street, house = ADDRESS
+    if not isinstance(answer, dict) or not answer.get("result"):
         raise RuntimeError(f"сайт не вернул данные по адресу: {str(answer)[:200]}")
     houses = answer.get("data") or {}
     if house not in houses:
@@ -139,21 +135,84 @@ def lookup_address(opener, html):
     }
 
 
+def lookup_address(opener, html):
+    """Тот же запрос, что делает страница при вводе адреса (жёлтый блок «За вашою адресою…»)."""
+    city, street, _ = ADDRESS
+    check_address(html)
+    m = re.search(r'name="csrf-token" content="([^"]+)"', html)
+    if not m:
+        raise RuntimeError("на странице нет CSRF-токена")
+    form = {"method": "getHomeNum",
+            "data[0][name]": "city", "data[0][value]": city,
+            "data[1][name]": "street", "data[1][value]": street,
+            "data[2][name]": "updateFact", "data[2][value]": extract(html, "fact").get("update", "")}
+    req = urllib.request.Request(AJAX_URL, data=urllib.parse.urlencode(form).encode(), headers={
+        "User-Agent": UA, "X-CSRF-Token": m.group(1), "X-Requested-With": "XMLHttpRequest",
+        "Referer": URL, "Accept": "application/json, text/javascript, */*; q=0.01"})
+    with opener.open(req, timeout=20) as r:
+        text = r.read().decode("utf-8", "replace")
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        raise RuntimeError("вместо данных по адресу пришла страница защиты сайта") from None
+    return parse_home(answer)
+
+
+def open_browser():
+    """Та же страница и тот же запрос по адресу, но в Chrome без окна (browser/fetch_page.js):
+    браузер сам проходит JavaScript-проверку защиты сайта. Возвращает (html, ответ по адресу)."""
+    if not os.path.isdir(os.path.join(BROWSER_DIR, "node_modules")):
+        raise RuntimeError("браузер не установлен (запустите browser/install.sh)")
+    args = ["node", os.path.join(BROWSER_DIR, "fetch_page.js")]
+    if HAS_ADDRESS:
+        args += [ADDRESS[0], ADDRESS[1]]
+    r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise RuntimeError(f"браузер не открыл страницу: {err[-1] if err else r.returncode}")
+    doc = json.loads(r.stdout.decode("utf-8"))
+    return doc["html"], doc.get("home")
+
+
+def address_result(get):
+    """Вызывает get() и превращает результат или ошибку в {"ok"|"config_error"|"error": ...}."""
+    try:
+        return {"ok": get()}
+    except AddressError as e:
+        return {"config_error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"error": str(e)}
+
+
 def fetch():
     """Возвращает (fact, preset, address). address: None, если адрес не задан;
     {"ok": данные}, {"config_error": текст} или {"error": текст}.
-    Если сайт недоступен, бросает исключение: данные берутся только с сайта ДТЭК."""
-    opener, html = open_site()
+    Сначала обычный запрос; если защита сайта требует браузер, открывает страницу в Chrome.
+    Если сайт недоступен совсем, бросает исключение: данные берутся только с сайта ДТЭК."""
+    try:
+        opener, html = open_site()
+        fact, preset = extract(html, "fact"), extract(html, "preset")
+        if not HAS_ADDRESS:
+            return fact, preset, None
+        address = address_result(lambda: lookup_address(opener, html))
+        if "error" not in address:
+            return fact, preset, address
+        reason = f"проверка адреса: {address['error']}"
+    except Exception as e:  # noqa: BLE001
+        reason = str(e)
+    print(f"Обычный запрос не прошёл ({reason}), открываю страницу браузером", file=sys.stderr)
+    html, home = open_browser()
     fact, preset = extract(html, "fact"), extract(html, "preset")
     if not HAS_ADDRESS:
         return fact, preset, None
-    try:
-        return fact, preset, {"ok": lookup_address(opener, html)}
-    except AddressError as e:
-        return fact, preset, {"config_error": str(e)}
-    except Exception as e:  # noqa: BLE001
-        print(f"Не удалось проверить адрес: {e}", file=sys.stderr)
-        return fact, preset, {"error": str(e)}
+
+    def from_browser():
+        check_address(html)
+        return parse_home(home)
+    address = address_result(from_browser)
+    if "error" in address:
+        print(f"Не удалось проверить адрес: {address['error']}", file=sys.stderr)
+    return fact, preset, address
 
 
 def extract(html, name):

@@ -1,0 +1,8 @@
+{
+  "name": "dtek-browser",
+  "private": true,
+  "description": "Chrome без окна для страницы ДТЭК, когда защита сайта требует выполнить JavaScript",
+  "dependencies": {
+    "puppeteer-core": "24.x"
+  }
+}

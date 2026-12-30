@@ -7,3 +7,6 @@ server-state.json
 monitor.log
 monitor.log.tmp
 .lock
+browser/node_modules/
+browser/chrome/
+browser/package-lock.json
