@@ -33,6 +33,7 @@ CHAT_ID = os.environ.get("CHAT_ID", "")
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 FAIL_ALERT_AFTER = 3  # сколько неудачных проверок подряд до сообщения об ошибке
 ADDR_FAIL_ALERT_AFTER = 6  # то же для проверки адреса (~30 минут)
+DIRECT_WARN_AFTER = 3600  # через сколько секунд без прямого доступа к сайту предупредить
 AJAX_URL = "https://www.dtek-oem.com.ua/ua/ajax"
 ADDRESS = tuple(os.environ.get(k, "").strip() for k in ("ADDRESS_CITY", "ADDRESS_STREET", "ADDRESS_HOUSE"))
 HAS_ADDRESS = bool(ADDRESS[0] and ADDRESS[2])
@@ -159,8 +160,9 @@ def fetch_mirror():
 
 
 def fetch():
-    """Возвращает (fact, preset, address). address: None, если адрес не задан;
-    {"ok": данные}, {"config_error": текст} или {"error": текст}."""
+    """Возвращает (fact, preset, address, direct_error). address: None, если адрес не задан;
+    {"ok": данные}, {"config_error": текст} или {"error": текст}.
+    direct_error: None, если сайт ответил напрямую, иначе текст ошибки (данные из зеркала)."""
     try:
         opener, html = open_site()
         fact, preset = extract(html, "fact"), extract(html, "preset")
@@ -168,16 +170,16 @@ def fetch():
         print(f"Сайт напрямую недоступен ({e}), беру данные из зеркала", file=sys.stderr)
         fact, preset = fetch_mirror()
         address = {"error": f"сайт недоступен напрямую ({e})"} if HAS_ADDRESS else None
-        return fact, preset, address
+        return fact, preset, address, str(e)
     if not HAS_ADDRESS:
-        return fact, preset, None
+        return fact, preset, None, None
     try:
-        return fact, preset, {"ok": lookup_address(opener, html)}
+        return fact, preset, {"ok": lookup_address(opener, html)}, None
     except AddressError as e:
-        return fact, preset, {"config_error": str(e)}
+        return fact, preset, {"config_error": str(e)}, None
     except Exception as e:  # noqa: BLE001
         print(f"Не удалось проверить адрес: {e}", file=sys.stderr)
-        return fact, preset, {"error": str(e)}
+        return fact, preset, {"error": str(e)}, None
 
 
 def extract(html, name):
@@ -393,7 +395,7 @@ def main():
     old = state.get("snapshot", {})
 
     try:
-        fact, preset, addr_res = fetch()
+        fact, preset, addr_res, direct_error = fetch()
         new = parse(fact, preset)
     except Exception as e:  # noqa: BLE001
         fails = state.get("fails", 0)
@@ -410,6 +412,7 @@ def main():
     if state.get("fails", 0) >= FAIL_ALERT_AFTER:
         messages.append("✅ Сайт ДТЭК снова доступен, слежу дальше.")
     state["fails"] = 0
+    messages.extend(check_direct(state, direct_error, new["update"]))
 
     old_addr = old.get("address")
     addr_ok = addr_res is not None and "ok" in addr_res
@@ -440,6 +443,24 @@ def main():
     # GitHub отключает расписание в репозиториях без активности 60 дней.
     state["month"] = datetime.now(KYIV).strftime("%Y-%m")
     save_state(state)
+
+
+def check_direct(state, direct_error, update):
+    """Предупреждает, если сайт долго недоступен напрямую: тогда данные идут из чужого
+    зеркала, а оно может отставать или остановиться, ничего не сообщив."""
+    now = int(time.time())
+    if direct_error is None:
+        state.pop("direct_fail_since", None)
+        if state.pop("direct_warned", False):
+            return ["✅ Сайт ДТЭК снова отвечает боту напрямую, данные актуальные."]
+        return []
+    since = state.setdefault("direct_fail_since", now)
+    if state.get("direct_warned") or now - since < DIRECT_WARN_AFTER:
+        return []
+    state["direct_warned"] = True
+    return [f"❗️ Сайт ДТЭК уже больше часа не пускает бота ({direct_error}).\n"
+            f"Беру график из стороннего зеркала, оно может отставать: последнее обновление в нём {update}.\n"
+            f"Проверяйте сайт вручную. Сообщу, когда сайт снова станет доступен."]
 
 
 def handle_address(state, old_addr, addr_res):
