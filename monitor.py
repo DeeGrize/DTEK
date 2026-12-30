@@ -225,18 +225,24 @@ def extract(html, name):
     return obj
 
 
+def as_dict(value):
+    """Сайт на PHP отдаёт пустой словарь как пустой список: например, после полуночи,
+    пока график на новый день не опубликован, fact.data равно []."""
+    return value if isinstance(value, dict) else {}
+
+
 def parse(fact, preset):
     hours = [str(h) for h in range(1, 25)]
-    days = {ts: {g: [slots.get(h, "yes") for h in hours] for g, slots in groups.items()}
-            for ts, groups in fact.get("data", {}).items()}
-    plan = {g: {d: [slots.get(h, "yes") for h in hours] for d, slots in week.items()}
-            for g, week in preset.get("data", {}).items()}
+    days = {ts: {g: [as_dict(slots).get(h, "yes") for h in hours] for g, slots in as_dict(groups).items()}
+            for ts, groups in as_dict(fact.get("data")).items()}
+    plan = {g: {d: [as_dict(slots).get(h, "yes") for h in hours] for d, slots in as_dict(week).items()}
+            for g, week in as_dict(preset.get("data")).items()}
     return {
         "update": fact.get("update", ""),
         "today": str(fact.get("today", "")),
         "days": days,
         "plan": plan,
-        "names": preset.get("sch_names", {}),
+        "names": as_dict(preset.get("sch_names")),
     }
 
 
